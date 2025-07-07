@@ -1,38 +1,53 @@
-PREFIX ?= $(HOME)
+# Use .local/bin as the standard destination for user-level executables
+PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
-SCRIPT = bing_wallpaper.sh
+SCRIPT_NAME = bing-wallpaper
+SCRIPT_FILE = bing_wallpaper.sh
 
-SYSTEMD_USER_DIR = $(HOME)/.config/systemd/user
-SYSTEMD_SYSTEM_DIR = /etc/systemd/system
-
-install:
-	mkdir -p $(BINDIR)
-	install -m 755 $(SCRIPT) $(BINDIR)/bing-wallpaper
-
-	# Install user systemd service
-	mkdir -p $(SYSTEMD_USER_DIR)
-	install -m 644 bing-wallpaper.service $(SYSTEMD_USER_DIR)/bing-wallpaper.service
-
-	# Install system-wide unlock trigger
-	sudo install -m 644 bing-wallpaper-unlock.service $(SYSTEMD_SYSTEM_DIR)/bing-wallpaper-unlock.service
-
-	# Enable services
-	systemctl --user daemon-reload
-	systemctl --user enable bing-wallpaper.service
-	sudo systemctl daemon-reload
-	sudo systemctl enable bing-wallpaper-unlock.service
-
-uninstall:
-	rm -f $(BINDIR)/bing-wallpaper
-	rm -f $(SYSTEMD_USER_DIR)/bing-wallpaper.service
-	sudo rm -f $(SYSTEMD_SYSTEM_DIR)/bing-wallpaper-unlock.service
-
-	# Disable services
-	systemctl --user disable bing-wallpaper.service
-	sudo systemctl disable bing-wallpaper-unlock.service
-
-	systemctl --user daemon-reload
-	sudo systemctl daemon-reload
+AUTOSTART_DIR = $(HOME)/.config/autostart
+DESKTOP_FILE = $(AUTOSTART_DIR)/bing-wallpaper.desktop
 
 .PHONY: install uninstall
 
+install:
+	@# Check for dependencies. KDE needs qdbus.
+	@echo "Checking dependencies..."
+	@for cmd in curl jq; do \
+		if ! command -v $$cmd >/dev/null 2>&1; then \
+			echo "Error: Missing dependency '$$cmd'. Please install it and try again."; \
+			exit 1; \
+		fi; \
+	done
+	@echo "Dependencies found."
+
+	@echo "Installing script to $(BINDIR)/$(SCRIPT_NAME)..."
+	mkdir -p $(BINDIR)
+	install -m 755 $(SCRIPT_FILE) $(BINDIR)/$(SCRIPT_NAME)
+
+	@echo "Creating autostart entry at $(DESKTOP_FILE)..."
+	mkdir -p $(AUTOSTART_DIR)
+	@# Create the .desktop file dynamically
+	@echo "[Desktop Entry]" > $(DESKTOP_FILE)
+	@echo "Type=Application" >> $(DESKTOP_FILE)
+	@echo "Name=Bing Wallpaper Daemon" >> $(DESKTOP_FILE)
+	@echo "Exec=$(BINDIR)/$(SCRIPT_NAME)" >> $(DESKTOP_FILE)
+	@echo "Comment=Fetches Bing daily wallpaper and runs in the background." >> $(DESKTOP_FILE)
+	@echo "Icon=preferences-desktop-wallpaper" >> $(DESKTOP_FILE)
+	@echo "Terminal=false" >> $(DESKTOP_FILE)
+	@echo "X-GNOME-Autostart-enabled=true" >> $(DESKTOP_FILE)
+	@echo "X-KDE-autostart-after=plasma-workspace" >> $(DESKTOP_FILE)
+
+	@echo "\n✅ Installation complete."
+	@echo "The Bing Wallpaper daemon will start automatically the next time you log in."
+	@echo "To start it now without logging out, run: 'pkill -f $(SCRIPT_NAME) && nohup $(BINDIR)/$(SCRIPT_NAME) &'"
+
+uninstall:
+	@echo "Stopping running background process..."
+	pkill -f $(SCRIPT_NAME) || echo "Process was not running."
+
+	@echo "Removing installed files..."
+	rm -f $(BINDIR)/$(SCRIPT_NAME)
+	rm -f $(DESKTOP_FILE)
+
+	@echo "\n✅ Uninstallation complete."
+	@echo "The script and its autostart entry have been removed."
