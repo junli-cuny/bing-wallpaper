@@ -7,7 +7,7 @@ SCRIPT_FILE = bing_wallpaper.sh
 AUTOSTART_DIR = $(HOME)/.config/autostart
 DESKTOP_FILE = $(AUTOSTART_DIR)/bing-wallpaper.desktop
 
-.PHONY: install uninstall
+.PHONY: install uninstall install-with-sddm setup-sudo
 
 install:
 	@# Check for dependencies. KDE needs qdbus.
@@ -40,6 +40,24 @@ install:
 	@echo "\n✅ Installation complete."
 	@echo "The Bing Wallpaper daemon will start automatically the next time you log in."
 	@echo "To start it now without logging out, run: 'pkill -f $(SCRIPT_NAME) && nohup $(BINDIR)/$(SCRIPT_NAME) &'"
+	@echo ""
+	@echo "Note: SDDM login screen wallpaper updates are enabled by default but require sudo privileges."
+	@echo "If you don't want SDDM updates, run the script with --no-sddm flag."
+	@echo "To set up passwordless sudo for SDDM updates, run: make setup-sudo"
+
+install-with-sddm: install setup-sudo
+	@echo "\n✅ Installation with SDDM support complete."
+	@echo "The script can now update both desktop and login screen wallpapers."
+
+setup-sudo:
+	@echo "Setting up passwordless sudo for SDDM wallpaper updates..."
+	@echo "This will allow the script to update login screen wallpapers without prompting for password."
+	@echo ""
+	@# Create a sudoers rule for the specific commands needed
+	@echo "# Allow $(USER) to update SDDM wallpaper without password" | sudo tee /etc/sudoers.d/bing-wallpaper-sddm >/dev/null
+	@echo "$(USER) ALL=(ALL) NOPASSWD: /bin/cp * /usr/share/sddm/themes/*/*, /bin/sed -i * /usr/share/sddm/themes/*/theme.conf, /usr/bin/tee -a /usr/share/sddm/themes/*/theme.conf" | sudo tee -a /etc/sudoers.d/bing-wallpaper-sddm >/dev/null
+	@sudo chmod 440 /etc/sudoers.d/bing-wallpaper-sddm
+	@echo "✅ Sudo configuration added. SDDM wallpaper updates will now work without password prompts."
 
 uninstall:
 	@echo "Stopping running background process..."
@@ -49,5 +67,23 @@ uninstall:
 	rm -f $(BINDIR)/$(SCRIPT_NAME)
 	rm -f $(DESKTOP_FILE)
 
+	@echo "Removing sudo configuration (if it exists)..."
+	sudo rm -f /etc/sudoers.d/bing-wallpaper-sddm || echo "Sudo configuration was not present."
+
 	@echo "\n✅ Uninstallation complete."
 	@echo "The script and its autostart entry have been removed."
+
+help:
+	@echo "Bing Wallpaper Script Makefile"
+	@echo ""
+	@echo "Available targets:"
+	@echo "  install           - Install the script (basic installation)"
+	@echo "  install-with-sddm - Install with SDDM support (includes sudo setup)"
+	@echo "  setup-sudo        - Configure passwordless sudo for SDDM updates"
+	@echo "  uninstall         - Remove the script and all configurations"
+	@echo "  help              - Show this help message"
+	@echo ""
+	@echo "Usage examples:"
+	@echo "  make install                    # Basic installation"
+	@echo "  make install-with-sddm          # Install with login screen support"
+	@echo "  make uninstall                  # Remove everything"
