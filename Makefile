@@ -4,6 +4,10 @@ BINDIR ?= $(PREFIX)/bin
 SCRIPT_NAME = bing-wallpaper
 SCRIPT_FILE = bing_wallpaper.sh
 
+SDDM_HELPER_SRC = sddm_update.sh
+SDDM_HELPER_DEST = /usr/local/sbin/bing-wallpaper-sddm-update
+SUDOERS_FILE = /etc/sudoers.d/bing-wallpaper-sddm
+
 AUTOSTART_DIR = $(HOME)/.config/autostart
 DESKTOP_FILE = $(AUTOSTART_DIR)/bing-wallpaper.desktop
 
@@ -50,13 +54,16 @@ install-with-sddm: install setup-sudo
 	@echo "The script can now update both desktop and login screen wallpapers."
 
 setup-sudo:
-	@echo "Setting up passwordless sudo for SDDM wallpaper updates..."
-	@echo "This will allow the script to update login screen wallpapers without prompting for password."
-	@echo ""
-	@# Create a sudoers rule for the specific commands needed
-	@echo "# Allow $(USER) to update SDDM wallpaper without password" | sudo tee /etc/sudoers.d/bing-wallpaper-sddm >/dev/null
-	@echo "$(USER) ALL=(ALL) NOPASSWD: /bin/cp * /usr/share/sddm/themes/*/*, /bin/sed -i * /usr/share/sddm/themes/*/theme.conf, /usr/bin/tee -a /usr/share/sddm/themes/*/theme.conf" | sudo tee -a /etc/sudoers.d/bing-wallpaper-sddm >/dev/null
-	@sudo chmod 440 /etc/sudoers.d/bing-wallpaper-sddm
+	@echo "Installing SDDM update helper to $(SDDM_HELPER_DEST)..."
+	sudo install -m 755 -o root -g root $(SDDM_HELPER_SRC) $(SDDM_HELPER_DEST)
+	@echo "Writing sudoers rule for the helper..."
+	@# Stage the rule in a tempfile, validate with visudo, then move it into place.
+	@# A malformed sudoers.d entry would silently disable the rule (and warn on every sudo call).
+	@tmp=$$(mktemp) && \
+		printf '# Allow %s to run the bing-wallpaper SDDM helper without password.\n%s ALL=(root) NOPASSWD: %s\n' "$(USER)" "$(USER)" "$(SDDM_HELPER_DEST)" > $$tmp && \
+		sudo visudo -cf $$tmp && \
+		sudo install -m 440 -o root -g root $$tmp $(SUDOERS_FILE) && \
+		rm -f $$tmp
 	@echo "✅ Sudo configuration added. SDDM wallpaper updates will now work without password prompts."
 
 uninstall:
@@ -67,8 +74,8 @@ uninstall:
 	rm -f $(BINDIR)/$(SCRIPT_NAME)
 	rm -f $(DESKTOP_FILE)
 
-	@echo "Removing sudo configuration (if it exists)..."
-	sudo rm -f /etc/sudoers.d/bing-wallpaper-sddm || echo "Sudo configuration was not present."
+	@echo "Removing sudo configuration and SDDM helper (if present)..."
+	sudo rm -f $(SUDOERS_FILE) $(SDDM_HELPER_DEST) || true
 
 	@echo "\n✅ Uninstallation complete."
 	@echo "The script and its autostart entry have been removed."

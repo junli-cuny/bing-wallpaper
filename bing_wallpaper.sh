@@ -23,41 +23,90 @@ check_dependencies() {
     done
 }
 
+# Detect desktop environment, session type, and display manager. Run once at
+# startup; results are stashed in DETECTED_* globals consumed by other functions.
+# Env-var-based detection is preferred (authoritative when launched from the
+# session) but falls back to running processes / systemd state so that manual
+# runs from a TTY or SSH still produce useful output.
+detect_environment() {
+    # Desktop environment
+    local de_lower=${XDG_CURRENT_DESKTOP,,}
+    if [[ $de_lower == *gnome* ]]; then
+        DETECTED_DE=gnome
+    elif [[ $de_lower == *kde* || $de_lower == *plasma* ]]; then
+        DETECTED_DE=kde
+    elif pgrep -x gnome-shell >/dev/null 2>&1; then
+        DETECTED_DE=gnome
+    elif pgrep -x plasmashell >/dev/null 2>&1; then
+        DETECTED_DE=kde
+    else
+        DETECTED_DE=unknown
+    fi
+
+    # Session type
+    if [ -n "${XDG_SESSION_TYPE:-}" ]; then
+        DETECTED_SESSION_TYPE=$XDG_SESSION_TYPE
+    elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+        DETECTED_SESSION_TYPE=wayland
+    elif [ -n "${DISPLAY:-}" ]; then
+        DETECTED_SESSION_TYPE=x11
+    else
+        DETECTED_SESSION_TYPE=unknown
+    fi
+
+    # Display manager — systemd points display-manager.service at the active DM unit
+    local dm_link=/etc/systemd/system/display-manager.service
+    if [ -L "$dm_link" ]; then
+        local dm_unit
+        dm_unit=$(basename "$(readlink -f "$dm_link")")
+        DETECTED_DM=${dm_unit%.service}
+    else
+        DETECTED_DM=none
+        local candidate
+        for candidate in gdm gdm3 sddm lightdm lxdm; do
+            if systemctl is-active --quiet "$candidate" 2>/dev/null; then
+                DETECTED_DM=$candidate
+                break
+            fi
+        done
+    fi
+
+    echo "Environment: DE=$DETECTED_DE, session=$DETECTED_SESSION_TYPE, display-manager=$DETECTED_DM"
+}
+
 # Function to set the wallpaper based on the Desktop Environment
 set_wallpaper() {
     local image_path="$1"
-    local de="$XDG_CURRENT_DESKTOP"
 
-    echo "Detected Desktop Environment: $de"
-
-    if [[ "$de" == *"GNOME"* ]]; then
-        echo "Setting wallpaper for GNOME..."
-        gsettings set org.gnome.desktop.background picture-uri "file://$image_path"
-        gsettings set org.gnome.desktop.background picture-uri-dark "file://$image_path"
-    elif [[ "$de" == *"KDE"* || "$de" == *"plasma"* ]]; then
-        echo "Setting wallpaper for KDE Plasma..."
-        # This D-Bus script is the standard way to set the wallpaper in Plasma 5/6
-        qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "
-            var allDesktops = desktops();
-            for (i=0;i<allDesktops.length;i++) {
-                d = allDesktops[i];
-                d.wallpaperPlugin = 'org.kde.image';
-                d.currentConfigGroup = Array('Wallpaper', 'org.kde.image', 'General');
-                d.writeConfig('Image', 'file://${image_path}');
-            }"
-    else
-        echo "Warning: Unsupported desktop environment '$de'. Could not set wallpaper." >&2
-    fi
+    case $DETECTED_DE in
+        gnome)
+            echo "Setting wallpaper for GNOME..."
+            gsettings set org.gnome.desktop.background picture-uri "file://$image_path"
+            gsettings set org.gnome.desktop.background picture-uri-dark "file://$image_path"
+            ;;
+        kde)
+            echo "Setting wallpaper for KDE Plasma..."
+            qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "
+                var allDesktops = desktops();
+                for (i=0;i<allDesktops.length;i++) {
+                    d = allDesktops[i];
+                    d.wallpaperPlugin = 'org.kde.image';
+                    d.currentConfigGroup = Array('Wallpaper', 'org.kde.image', 'General');
+                    d.writeConfig('Image', 'file://${image_path}');
+                }"
+            ;;
+        *)
+            echo "Warning: Unsupported or undetected desktop environment. Could not set wallpaper." >&2
+            ;;
+    esac
 }
 
-# Function to check if sudo commands will work without password prompt
+SDDM_HELPER="/usr/local/sbin/bing-wallpaper-sddm-update"
+
+# Returns 0 iff the user has NOPASSWD sudo for the SDDM helper specifically.
+# `sudo -ln <cmd>` lists policy non-interactively without running the command.
 check_sudo_access() {
-    # Test if we can run sudo commands without password prompt
-    if sudo -n true 2>/dev/null; then
-        return 0  # Success - passwordless sudo works
-    else
-        return 1  # Failure - would prompt for password
-    fi
+    sudo -ln "$SDDM_HELPER" >/dev/null 2>&1
 }
 
 # Function to update SDDM login screen wallpaper
@@ -65,6 +114,11 @@ set_sddm_wallpaper() {
     local image_path="$1"
 
     if [ "$UPDATE_SDDM" != "true" ]; then
+        return
+    fi
+
+    if [ "$DETECTED_DM" != "sddm" ]; then
+        echo "Skipping SDDM update: active display manager is '$DETECTED_DM', not sddm."
         return
     fi
 
@@ -87,55 +141,10 @@ set_sddm_wallpaper() {
         return
     fi
 
-    # Method 1: Copy wallpaper to SDDM theme directory
-    local sddm_wallpaper="$SDDM_THEME_DIR/bing_wallpaper.jpg"
-    if sudo cp "$image_path" "$sddm_wallpaper" 2>/dev/null; then
-        echo "Wallpaper copied to SDDM theme directory."
-
-        # Method 2: Update theme.conf if it exists
-        local theme_conf="$SDDM_THEME_DIR/theme.conf"
-        if [ -f "$theme_conf" ]; then
-            # Backup original theme.conf if not already backed up
-            if [ ! -f "$theme_conf.backup" ]; then
-                sudo cp "$theme_conf" "$theme_conf.backup"
-            fi
-
-            # Update background setting in theme.conf
-            if sudo grep -q "^background=" "$theme_conf" 2>/dev/null; then
-                sudo sed -i "s|^background=.*|background=bing_wallpaper.jpg|" "$theme_conf"
-            elif sudo grep -q "^\[General\]" "$theme_conf" 2>/dev/null; then
-                # Add background setting under [General] section
-                sudo sed -i "/^\[General\]/a background=bing_wallpaper.jpg" "$theme_conf"
-            else
-                # Add [General] section and background setting
-                echo -e "\n[General]\nbackground=bing_wallpaper.jpg" | sudo tee -a "$theme_conf" >/dev/null
-            fi
-            echo "SDDM theme configuration updated."
-        fi
-
-        # Method 3: Alternative approach using SDDM configuration
-        local sddm_conf="/etc/sddm.conf"
-        if [ -f "$sddm_conf" ]; then
-            # Backup original sddm.conf if not already backed up
-            if [ ! -f "$sddm_conf.backup" ]; then
-                sudo cp "$sddm_conf" "$sddm_conf.backup"
-            fi
-
-            # Update or add background setting in [Theme] section
-            if sudo grep -q "^\[Theme\]" "$sddm_conf" 2>/dev/null; then
-                if sudo grep -q "^Current=" "$sddm_conf" 2>/dev/null; then
-                    # Theme section exists, ensure our wallpaper is referenced
-                    echo "SDDM configuration found, wallpaper should be updated."
-                fi
-            fi
-        fi
-
-        # Method 4: Try to force SDDM to reload (if not in an active session)
+    if sudo -n "$SDDM_HELPER" "$image_path"; then
         attempt_sddm_reload
-
     else
-        echo "Warning: Could not copy wallpaper to SDDM directory."
-        echo "SDDM wallpaper updates have been disabled for this session."
+        echo "Warning: SDDM wallpaper update failed (helper exited non-zero)."
     fi
 }
 
@@ -269,6 +278,7 @@ done
 
 # --- Main Execution Loop ---
 check_dependencies
+detect_environment
 
 if [ "$RUN_ONCE" = "true" ]; then
     echo "Running once and exiting..."
